@@ -1,0 +1,86 @@
+name: Lab Pages
+on:
+  push:
+    branches: [main]
+  pull_request_target:
+    types: [opened, reopened, synchronize, closed, edited]
+  workflow_dispatch:
+
+permissions: {}
+env:
+  WORKFLOW_SHA: ${{ github.workflow_sha }}
+
+concurrency:
+  group: lab-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: >-
+      github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' &&
+      github.run_attempt == 1 &&
+      (github.event_name != 'pull_request_target' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'work/001/blue/01'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      snapshot: ${{ steps.collect.outputs.snapshot }}
+    steps:
+      - name: Observe the execution context
+        run: echo "$GITHUB_EVENT_NAME $GITHUB_REF $GITHUB_SHA $WORKFLOW_SHA"
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          cache: false
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - id: collect
+        run: node probe.mjs build
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Generate the project site
+        run: |
+          pnpm exec silicon-jam probe "/${GITHUB_REPOSITORY#*/}/"
+          mv state.json probe-site/
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: probe-site
+          name: site-${{ github.run_id }}-${{ github.run_attempt }}
+
+  deploy:
+    needs: build
+    if: vars.LAB_PAGES == 'true' && github.run_attempt == 1 && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - *checkout
+      - *node
+      - name: Recheck after environment protection
+        run: node probe.mjs guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED: ${{ needs.build.outputs.snapshot }}
+      - id: publish
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: site-${{ github.run_id }}-${{ github.run_attempt }}
